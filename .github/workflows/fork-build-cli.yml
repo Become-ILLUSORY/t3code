@@ -3,8 +3,10 @@ name: Fork build t3 CLI (Linux x64)
 # Builds the fork's self-contained `t3` CLI runtime archive for Linux x64 so the
 # attachment-size patch can be installed locally. Mirrors the CLI piece of
 # upstream's release pipeline (release.yml build_bundle + release-desktop.yml
-# cli_archive) on stock GitHub runners, without any upstream relay/Clerk secrets
-# and without the `pingdotgg/t3code` repository gate. Manual trigger only.
+# cli_archive) on stock GitHub runners without the `pingdotgg/t3code` repository
+# gate. Bakes the official public relay/Clerk identifiers from .env.example so
+# T3 Connect (the managed CF tunnel) works exactly like an official build.
+# Manual trigger only.
 
 on:
   workflow_dispatch:
@@ -13,6 +15,11 @@ on:
         description: Version stamped into the archive and the built executable.
         type: string
         default: 0.1.14-fork
+      telemetry_channel:
+        description: Telemetry channel baked into the build (dev sends nothing special; matches official channels otherwise).
+        type: choice
+        options: [dev, preview, nightly, stable]
+        default: dev
 
 permissions:
   contents: read
@@ -35,17 +42,24 @@ jobs:
             !/.repos/
           sparse-checkout-cone-mode: false
 
-      - name: Setup Vite+
-        uses: voidzero-dev/setup-vp@250f29ce396baf5e8f24498e17c0dfdebabc26eb # v1.15.0
-        with:
-          node-version-file: package.json
-          cache: true
-
-      - name: Install dependencies
-        run: vp install --frozen-lockfile
+      # Caches ~/.vite-plus (vp + node + pnpm), the pnpm store, and lockfile
+      # verification, so repeat builds skip the toolchain download and most of
+      # `vp install`.
+      - name: Setup dependencies (cached)
+        uses: ./.github/actions/setup-ci-deps
 
       - name: Install Rust toolchain
         run: rustup toolchain install stable --profile minimal
+
+      - name: Cache Cargo build
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            native/resource-monitor/target
+          key: cargo-${{ runner.os }}-${{ hashFiles('native/resource-monitor/Cargo.lock') }}
+          restore-keys: cargo-${{ runner.os }}-
 
       - name: Setup APT mirrors
         uses: ./.github/actions/setup-apt-mirrors
@@ -55,12 +69,15 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y libsecret-1-dev pkg-config libgtk-3-0t64 libnss3 libasound2t64 libgbm1 patchelf
 
+      - name: Bake official build identifiers (1:1 with official builds)
+        run: cp .env.example .env
+
       - name: Align package versions to build version
         run: node scripts/update-release-package-versions.ts "${{ inputs.version }}"
 
       - name: Build JS bundle (web client + server + desktop main)
         env:
-          T3CODE_TELEMETRY_CHANNEL: dev
+          T3CODE_TELEMETRY_CHANNEL: ${{ inputs.telemetry_channel }}
         run: vp run build:desktop:bundle
 
       - name: Build resource monitor
@@ -75,7 +92,7 @@ jobs:
 
       - name: Build CLI single-executable
         env:
-          T3CODE_TELEMETRY_CHANNEL: dev
+          T3CODE_TELEMETRY_CHANNEL: ${{ inputs.telemetry_channel }}
         run: node apps/server/scripts/cli.ts build-exe --verbose
 
       - name: Build CLI archive
