@@ -1,0 +1,128 @@
+name: Fork build Android APK (self-signed)
+
+# Builds an installable, self-signed release APK of the fork's mobile app on a
+# stock GitHub runner. Upstream's mobile workflows only mirror Google Play builds
+# on the pingdotgg repo, so this compiles from source with Expo prebuild + Gradle
+# and signs the output with a keystore supplied through repository secrets.
+# Manual trigger only.
+
+on:
+  workflow_dispatch:
+    inputs:
+      app_variant:
+        description: Expo app variant to build.
+        type: choice
+        options: [production, preview, development]
+        default: production
+      version_name:
+        description: versionName stamped into the APK (defaults to app.config's version).
+        type: string
+        default: ""
+
+permissions:
+  contents: read
+
+concurrency:
+  group: fork-build-apk
+  cancel-in-progress: false
+
+jobs:
+  build-apk:
+    name: Build self-signed Android APK
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    env:
+      APP_VARIANT: ${{ inputs.app_variant }}
+      EXPO_NO_GIT_STATUS: "1"
+      NODE_OPTIONS: --max-old-space-size=8192
+    steps:
+      - name: Checkout
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          sparse-checkout: |
+            /*
+            !/.repos/
+          sparse-checkout-cone-mode: false
+
+      - name: Setup Vite+
+        uses: voidzero-dev/setup-vp@250f29ce396baf5e8f24498e17c0dfdebabc26eb # v1.15.0
+        with:
+          node-version-file: package.json
+          cache: true
+
+      - name: Install dependencies
+        run: vp install --frozen-lockfile
+
+      - name: Setup Java
+        uses: actions/setup-java@b6effb05e454b25005698d916606bdc6ffcbf961 # v5.7.0
+        with:
+          distribution: temurin
+          java-version: 17
+
+      - name: Confirm Android SDK
+        run: |
+          echo "ANDROID_HOME=$ANDROID_HOME"
+          ls "$ANDROID_HOME/build-tools" | sort -V | tail -1
+          ls "$ANDROID_HOME/ndk" 2>/dev/null | sort -V | tail -1 || echo "(no NDK preinstalled; Gradle will fetch one)"
+
+      - name: Restore signing keystore
+        env:
+          KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          set -euo pipefail
+          if [ -z "${KEYSTORE_BASE64:-}" ]; then
+            echo "::error::ANDROID_KEYSTORE_BASE64 secret is not set."
+            exit 1
+          fi
+          mkdir -p "$RUNNER_TEMP/signing"
+          printf '%s' "$KEYSTORE_BASE64" | base64 --decode > "$RUNNER_TEMP/signing/keystore.jks"
+          echo "keystore restored ($(wc -c < "$RUNNER_TEMP/signing/keystore.jks") bytes)"
+
+      - name: Prebuild Android project
+        working-directory: apps/mobile
+        run: |
+          set -euo pipefail
+          if [ -n "${{ inputs.version_name }}" ]; then
+            export T3CODE_MOBILE_VERSION="${{ inputs.version_name }}"
+          fi
+          node node_modules/expo/bin/cli prebuild --platform android --clean --no-install
+
+      - name: Build release APK
+        working-directory: apps/mobile/android
+        run: |
+          set -euo pipefail
+          ./gradlew :app:assembleRelease --no-daemon --stacktrace
+
+      - name: Re-sign APK with fork keystore
+        env:
+          KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          set -euo pipefail
+          BUILD_TOOLS="$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -1)"
+          APK="$(find apps/mobile/android/app/build/outputs/apk/release -name '*.apk' | head -1)"
+          echo "Built APK: $APK"
+          OUT="$RUNNER_TEMP/signing/t3code-fork-$(date -u +%Y%m%d).apk"
+          "$BUILD_TOOLS/zipalign" -f -p 4 "$APK" "$RUNNER_TEMP/signing/aligned.apk"
+          "$BUILD_TOOLS/apksigner" sign \
+            --ks "$RUNNER_TEMP/signing/keystore.jks" \
+            --ks-pass "pass:$KEYSTORE_PASSWORD" \
+            --ks-key-alias "$KEY_ALIAS" \
+            --key-pass "pass:$KEY_PASSWORD" \
+            --out "$OUT" \
+            "$RUNNER_TEMP/signing/aligned.apk"
+          "$BUILD_TOOLS/apksigner" verify --print-certs "$OUT"
+          echo "signed_apk=$OUT" >> "$GITHUB_ENV"
+          echo "SIGNED_APK=$OUT" >> "$GITHUB_OUTPUT"
+
+      - name: Upload signed APK
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: t3code-fork-${{ inputs.app_variant }}-apk
+          path: ${{ env.signed_apk }}
+          if-no-files-found: error
+          compression-level: 0
