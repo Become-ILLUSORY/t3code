@@ -61,18 +61,32 @@ jobs:
             ~/.gradle/wrapper
           key: gradle-${{ runner.os }}-${{ hashFiles('apps/mobile/android/**/*.gradle', 'apps/mobile/android/**/*.gradle.kts', 'apps/mobile/android/gradle/wrapper/gradle-wrapper.properties', 'apps/mobile/package.json') }}
           restore-keys: gradle-${{ runner.os }}-
-
       - name: Setup Java
         uses: actions/setup-java@b6effb05e454b25005698d916606bdc6ffcbf961 # v5.7.0
         with:
           distribution: temurin
           java-version: 17
 
-      - name: Confirm Android SDK
+      - name: Confirm Android SDK and ccache
         run: |
           echo "ANDROID_HOME=$ANDROID_HOME"
           ls "$ANDROID_HOME/build-tools" | sort -V | tail -1
           ls "$ANDROID_HOME/ndk" 2>/dev/null | sort -V | tail -1 || echo "(no NDK preinstalled; Gradle will fetch one)"
+          command -v ccache || (sudo apt-get update && sudo apt-get install -y ccache)
+
+      - name: Set ccache for native modules
+        run: |
+          echo "CCACHE_DIR=$HOME/.ccache" >> "$GITHUB_ENV"
+          echo "USE_CCACHE=1" >> "$GITHUB_ENV"
+          echo "CMAKE_C_COMPILER_LAUNCHER=ccache" >> "$GITHUB_ENV"
+          echo "CMAKE_CXX_COMPILER_LAUNCHER=ccache" >> "$GITHUB_ENV"
+
+      - name: Cache ccache
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.ccache
+          key: ccache-${{ runner.os }}-${{ hashFiles('apps/mobile/package.json') }}
+          restore-keys: ccache-${{ runner.os }}-
 
       - name: Restore signing keystore
         env:
@@ -102,11 +116,16 @@ jobs:
           fi
           node node_modules/expo/bin/cli prebuild --platform android --clean --no-install
 
-      - name: Build release APK
+      - name: Build release APK (arm64-v8a only)
         working-directory: apps/mobile/android
         run: |
           set -euo pipefail
-          ./gradlew :app:assembleRelease --no-daemon --stacktrace
+          # Only arm64-v8a: one ABI instead of four keeps native CMake compilation
+          # to a quarter. Covers virtually every modern device.
+          ./gradlew :app:assembleRelease --no-daemon --stacktrace \
+            -PreactNativeArchitectures=arm64-v8a \
+            --build-cache \
+            -Dorg.gradle.caching=true
 
       - name: Re-sign APK with fork keystore
         env:
