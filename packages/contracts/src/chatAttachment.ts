@@ -14,7 +14,11 @@ export const PROVIDER_SEND_TURN_MAX_INPUT_CHARS = 120_000;
 export const PROVIDER_SEND_TURN_MAX_ATTACHMENTS = 100;
 export const PROVIDER_SEND_TURN_MAX_IMAGE_BYTES = 10 * 1024 * 1024;
 const PROVIDER_SEND_TURN_MAX_TOTAL_IMAGE_BYTES = 80 * 1024 * 1024;
-export const PROVIDER_SEND_TURN_MAX_FILE_BYTES = 50 * 1024 * 1024;
+// Fork: drop the upstream 50 MiB cap. This constant is the single bound the upload-claim schema,
+// capability advertisement, client clamp, and send-turn schema derive from, so raising it to the
+// largest `Int`-valid value removes the limit end to end. No separate size check exists in the
+// upload pipeline; this is the only lever.
+export const PROVIDER_SEND_TURN_MAX_FILE_BYTES = Number.MAX_SAFE_INTEGER;
 export const PROVIDER_SEND_TURN_SUPPORTED_IMAGE_MIME_TYPES = [
   "image/gif",
   "image/jpeg",
