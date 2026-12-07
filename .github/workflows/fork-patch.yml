@@ -1,0 +1,163 @@
+name: Fork patch onto upstream
+
+# Manually rebuild the fork's patched branch on top of the latest upstream so the
+# fork keeps working as upstream moves. Each `fork/patches/*.patch` is applied to a
+# fresh checkout of the upstream ref; the resulting branch is verified, then pushed
+# (and optionally opened as a pull request against the fork's own default branch).
+#
+# This workflow ships on the fork's default branch only. It is never meant to run on
+# the upstream repository.
+
+on:
+  workflow_dispatch:
+    inputs:
+      upstream_ref:
+        description: Upstream branch or tag to patch onto.
+        type: string
+        default: main
+      base_branch:
+        description: Fork branch to open the pull request against (when open_pr is true).
+        type: string
+        default: main
+      open_pr:
+        description: Open a pull request against the fork's default branch after pushing.
+        type: boolean
+        default: false
+      upstream_proxy:
+        description: Optional proxy for `git fetch` of upstream, e.g. http://127.0.0.1:7890.
+        type: string
+        default: ""
+
+permissions:
+  contents: write
+  pull-requests: write
+
+# Serialize rebuilds so two runs never race on the same patched branch.
+concurrency:
+  group: fork-patch
+  cancel-in-progress: false
+
+jobs:
+  patch:
+    name: Apply fork patches to upstream
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Checkout fork default branch
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          fetch-depth: 0
+
+      - name: Setup Vite+
+        uses: voidzero-dev/setup-vp@250f29ce396baf5e8f24498e17c0dfdebabc26eb # v1.15.0
+        with:
+          node-version-file: package.json
+          cache: true
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      # Patches live beside this workflow on the default branch. Copy them out before
+      # switching the working tree to the upstream ref, which does not contain them.
+      - name: Stage patch set
+        run: |
+          set -euo pipefail
+          shopt -s nullglob
+          patches=(fork/patches/*.patch)
+          if [ ${#patches[@]} -eq 0 ]; then
+            echo "::error::No patches found in fork/patches/*.patch"
+            exit 1
+          fi
+          rm -rf "$RUNNER_TEMP/patchset"
+          mkdir -p "$RUNNER_TEMP/patchset"
+          cp "${patches[@]}" "$RUNNER_TEMP/patchset/"
+          echo "Staged ${#patches[@]} patch file(s):"
+          ls -1 "$RUNNER_TEMP/patchset"
+
+      - name: Fetch upstream
+        env:
+          UPSTREAM_PROXY: ${{ inputs.upstream_proxy }}
+        run: |
+          set -euo pipefail
+          git remote add upstream https://github.com/pingdotgg/t3code.git 2>/dev/null || true
+          if [ -n "$UPSTREAM_PROXY" ]; then
+            export https_proxy="$UPSTREAM_PROXY" http_proxy="$UPSTREAM_PROXY" all_proxy="$UPSTREAM_PROXY"
+          fi
+          git fetch --no-tags upstream "+refs/heads/*:refs/remotes/upstream/*"
+          git rev-parse "upstream/${{ inputs.upstream_ref }}" >/dev/null
+
+      - name: Create patched branch from upstream
+        id: branch
+        run: |
+          set -euo pipefail
+          BRANCH="fork-patch/upstream-${{ inputs.upstream_ref }}"
+          echo "branch=$BRANCH" >> "$GITHUB_OUTPUT"
+          git checkout -B "$BRANCH" "upstream/${{ inputs.upstream_ref }}"
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+
+      - name: Apply patches
+        run: |
+          set -euo pipefail
+          shopt -s nullglob
+          for patch in "$RUNNER_TEMP"/patchset/*.patch; do
+            echo "::group::git apply $patch"
+            if git apply --3way --whitespace=nowarn "$patch"; then
+              echo "Applied $(basename "$patch")"
+            else
+              echo "::error::Failed to apply $(basename "$patch"). Upstream moved under the patch; update fork/patches/$(basename "$patch") to match the new upstream code."
+              exit 1
+            fi
+            echo "::endgroup::"
+          done
+
+      - name: Verify changed packages typecheck
+        run: |
+          set -euo pipefail
+          # Only the fork's touched packages; full CI still runs on any opened PR.
+          pnpm --filter @t3tools/contracts typecheck
+          pnpm --filter @t3tools/client-runtime typecheck
+
+      - name: Commit patched result
+        run: |
+          set -euo pipefail
+          if git diff --quiet && git diff --cached --quiet; then
+            echo "::error::Patches produced no changes; nothing to commit."
+            exit 1
+          fi
+          git add -A
+          git commit -m "chore(fork): reapply attachments-upload patch onto upstream/${{ inputs.upstream_ref }}"
+          echo "--- diff against upstream ---"
+          git --no-pager diff --stat "upstream/${{ inputs.upstream_ref }}" HEAD
+
+      - name: Push patched branch
+        id: push
+        run: |
+          set -euo pipefail
+          git push --force origin "${{ steps.branch.outputs.branch }}"
+          echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+
+      - name: Open pull request
+        if: ${{ inputs.open_pr }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BRANCH: ${{ steps.branch.outputs.branch }}
+          BASE: ${{ inputs.base_branch }}
+          UPSTREAM_REF: ${{ inputs.upstream_ref }}
+        run: |
+          set -euo pipefail
+          BODY=$(cat <<EOF
+          Automated rebuild of the fork's attachment-upload patch (see \`fork/patches/\`) on top of upstream \`${UPSTREAM_REF}\`.
+
+          - Base: \`upstream/${UPSTREAM_REF}\`
+          - Branch: \`${BRANCH}\`
+          - Verification: \`@t3tools/contracts\` and \`@t3tools/client-runtime\` typecheck
+
+          🤖 Generated with [Claude Code](https://claude.com/claude-code)
+          EOF
+          )
+          if gh pr view "$BRANCH" --json number >/dev/null 2>&1; then
+            gh pr edit "$BRANCH" --title "Fork patch: upstream ${UPSTREAM_REF}" --body "$BODY"
+          else
+            gh pr create --head "$BRANCH" --base "$BASE" \
+              --title "Fork patch: upstream ${UPSTREAM_REF}" --body "$BODY"
+          fi

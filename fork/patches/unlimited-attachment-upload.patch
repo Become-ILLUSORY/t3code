@@ -1,0 +1,43 @@
+diff --git a/apps/server/src/environment/ServerEnvironment.test.ts b/apps/server/src/environment/ServerEnvironment.test.ts
+index 7aeff0cf1b..44970a3b88 100644
+--- a/apps/server/src/environment/ServerEnvironment.test.ts
++++ b/apps/server/src/environment/ServerEnvironment.test.ts
+@@ -1,6 +1,9 @@
+ import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
+ import * as NodeServices from "@effect/platform-node/NodeServices";
+-import { ORCHESTRATION_PROTOCOL_VERSION } from "@t3tools/contracts";
++import {
++  ORCHESTRATION_PROTOCOL_VERSION,
++  PROVIDER_SEND_TURN_MAX_FILE_BYTES,
++} from "@t3tools/contracts";
+ import { expect, it } from "@effect/vitest";
+ import * as SecureRandom from "effect/crypto/SecureRandom";
+ import * as Deferred from "effect/Deferred";
+@@ -284,7 +287,9 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("ServerEnvironmen
+       expect(second.capabilities.repositoryIdentity).toBe(true);
+       expect(second.capabilities.connectionProbe).toBe(true);
+       expect(second.capabilities.attachmentUploads).toBe(true);
+-      expect(second.capabilities.fileAttachments).toEqual({ maxUploadBytes: 50 * 1024 * 1024 });
++      expect(second.capabilities.fileAttachments).toEqual({
++        maxUploadBytes: PROVIDER_SEND_TURN_MAX_FILE_BYTES,
++      });
+       expect(second.capabilities.pullRequests).toBe(true);
+       expect(second.capabilities.requiredWorktreeBootstrap).toBe(true);
+       expect(second.capabilities.usagePriceOverrides).toBe(true);
+diff --git a/packages/contracts/src/chatAttachment.ts b/packages/contracts/src/chatAttachment.ts
+index bc3e103d74..4809c5a6f9 100644
+--- a/packages/contracts/src/chatAttachment.ts
++++ b/packages/contracts/src/chatAttachment.ts
+@@ -14,7 +14,11 @@ export const PROVIDER_SEND_TURN_MAX_INPUT_CHARS = 120_000;
+ export const PROVIDER_SEND_TURN_MAX_ATTACHMENTS = 100;
+ export const PROVIDER_SEND_TURN_MAX_IMAGE_BYTES = 10 * 1024 * 1024;
+ const PROVIDER_SEND_TURN_MAX_TOTAL_IMAGE_BYTES = 80 * 1024 * 1024;
+-export const PROVIDER_SEND_TURN_MAX_FILE_BYTES = 50 * 1024 * 1024;
++// Fork: drop the upstream 50 MiB cap. This constant is the single bound the upload-claim schema,
++// capability advertisement, client clamp, and send-turn schema derive from, so raising it to the
++// largest `Int`-valid value removes the limit end to end. No separate size check exists in the
++// upload pipeline; this is the only lever.
++export const PROVIDER_SEND_TURN_MAX_FILE_BYTES = Number.MAX_SAFE_INTEGER;
+ export const PROVIDER_SEND_TURN_SUPPORTED_IMAGE_MIME_TYPES = [
+   "image/gif",
+   "image/jpeg",
