@@ -54,7 +54,7 @@ jobs:
           cache: true
 
       - name: Install dependencies
-        run: pnpm install --frozen-lockfile
+        run: vp install --frozen-lockfile
 
       # Patches live beside this workflow on the default branch. Copy them out before
       # switching the working tree to the upstream ref, which does not contain them.
@@ -114,8 +114,8 @@ jobs:
         run: |
           set -euo pipefail
           # Only the fork's touched packages; full CI still runs on any opened PR.
-          pnpm --filter @t3tools/contracts typecheck
-          pnpm --filter @t3tools/client-runtime typecheck
+          vp run -F @t3tools/contracts --fail-if-no-match typecheck
+          vp run -F @t3tools/client-runtime --fail-if-no-match typecheck
 
       - name: Commit patched result
         run: |
