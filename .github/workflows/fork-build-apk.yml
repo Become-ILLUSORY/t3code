@@ -61,6 +61,16 @@ jobs:
             ~/.gradle/wrapper
           key: gradle-${{ runner.os }}-${{ hashFiles('apps/mobile/android/**/*.gradle', 'apps/mobile/android/**/*.gradle.kts', 'apps/mobile/android/gradle/wrapper/gradle-wrapper.properties', 'apps/mobile/package.json') }}
           restore-keys: gradle-${{ runner.os }}-
+
+      # A fresh runner has no NDK; Gradle otherwise re-downloads ~1 GB every run.
+      - name: Cache Android NDK and CMake
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            /usr/local/lib/android/sdk/ndk
+            /usr/local/lib/android/sdk/cmake
+          key: android-ndk-${{ runner.os }}-${{ hashFiles('apps/mobile/package.json', 'node_modules/react-native/package.json') }}
+          restore-keys: android-ndk-${{ runner.os }}-
       - name: Setup Java
         uses: actions/setup-java@b6effb05e454b25005698d916606bdc6ffcbf961 # v5.7.0
         with:
@@ -122,7 +132,7 @@ jobs:
           set -euo pipefail
           # Only arm64-v8a: one ABI instead of four keeps native CMake compilation
           # to a quarter. Covers virtually every modern device.
-          ./gradlew :app:assembleRelease --no-daemon --stacktrace \
+          ./gradlew :app:assembleRelease --no-daemon --stacktrace --parallel \
             -PreactNativeArchitectures=arm64-v8a \
             --build-cache \
             -Dorg.gradle.caching=true
