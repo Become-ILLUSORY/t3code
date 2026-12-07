@@ -90,6 +90,9 @@ jobs:
           printf '%s' "$KEYSTORE_BASE64" | base64 --decode > "$RUNNER_TEMP/signing/keystore.jks"
           echo "keystore restored ($(wc -c < "$RUNNER_TEMP/signing/keystore.jks") bytes)"
 
+      - name: Bake official build identifiers (1:1 with official builds)
+        run: cp .env.example .env
+
       - name: Prebuild Android project
         working-directory: apps/mobile
         run: |
